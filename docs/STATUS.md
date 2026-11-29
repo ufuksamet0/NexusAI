@@ -99,3 +99,11 @@ Deferred to Phase 3 (documented, not silently omitted): embeddings/images real v
 - Web `npm run build` PASSED (routes /, /playground, /providers, /usage + _not-found; First Load ~87-89kB).
 - Final gates: BUILD_OK, VET_OK, 4 test pkgs ok, demo.sh DEMO_EXIT:0, /metrics live, trace+security headers verified.
 - 01-NexusAI accepted slice: gateway+router(PG/Redis/NATS/vendor/JWT)/ledger/keys/cache/playground/billing/MCP + hardening. Open: paid vendors, OIDC discovery, OTel export, images, cluster durability, pinned-HW multi-host bench, screenshots/recording, release tag → Phase 6.
+
+## Phase 6 CLOSED (2026-11-29) — RELEASE v0.6.0
+- Bench provenance: Apple M2/8GB, macOS 27.2, go1.27.4, node v22.23.3, Python 3.12.14; N=50 sequential → p50 0.47ms p95 0.69ms (docs/evidence/bench-2026-11-29.json). Raw demo log + gotest retained in docs/evidence/.
+- Docs: DEMO_SCRIPT.md (90s), RELEASE_v0.6.0.md, INTERVIEW.md, PERMISSIONS.md, README screenshots+arch+resume bullet.
+- Screenshots REAL (1280x720 headless chromium vs live API+web): 01-overview (live models), 02-playground, 03-providers, 04-usage.
+- Release: git init + commit dd69182 + tag v0.6.0 in 01-NexusAI. Video file NOT produced (script only — honest limit).
+- Final gates: BUILD_OK, 4 test pkgs ok, DEMO_EXIT:0.
+- 01-NexusAI DONE per feasible acceptance. 02-Forge UNBLOCKED on user sign-off.
