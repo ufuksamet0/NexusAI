@@ -1,0 +1,10 @@
+=== provenance ===
+date_utc=2026-11-29T10:57:50Z
+cpu=Apple M2
+mem_gb=8
+os=27.2
+go=go version go1.27.4 darwin/arm64
+node=v22.23.3 npm=10.9.9
+python=Python 3.12.14
+images: postgres:17-alpine redis:7-alpine nats:2-alpine
+dataset=bench ping prompt, N=50, warmup=none, concurrency=1 sequential

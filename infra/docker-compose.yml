@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    ports: ["55433:5432"]
+    environment:
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: nexus_dev_only
+      POSTGRES_DB: nexusai
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U nexus"], interval: 5s, retries: 10}
+  redis:
+    image: redis:7-alpine
+    ports: ["6380:6379"]
+  api:
+    build: ../services/api
+    ports: ["8080:8080"]
+    environment:
+      ADDR: ":8080"
+      ALLOW_ANON: "true"
+      DATABASE_URL: "postgres://nexus:nexus_dev_only@postgres:5432/nexusai?sslmode=disable"
+    depends_on: [postgres, redis]
+
+volumes: {pgdata: {}}

@@ -1,0 +1,35 @@
+openapi: 3.1.0
+info: {title: Nexus AI Gateway, version: 0.2.0}
+servers: [{url: http://localhost:8080}]
+paths:
+  /healthz: {get: {responses: {'200': {description: ok}}}}
+  /providers:
+    get: {responses: {'200': {description: list}}}
+    post: {responses: {'201': {description: created}, '400': {description: bad}, '401': {description: auth}}}
+  /models: {get: {responses: {'200': {description: list}}}}
+  /v1/chat/completions:
+    post: {responses: {'200': {description: completion or SSE}, '400': {}, '401': {}, '404': {}, '422': {}, '429': {}, '503': {}}}
+  /routing/preview: {post: {responses: {'200': {description: winner+candidates}}}}
+  /routing/policies:
+    get: {responses: {'200': {description: list}}}
+    post: {responses: {'201': {description: created}}}
+  /usage: {get: {responses: {'200': {description: events}}}}
+  /metrics: {get: {responses: {'200': {description: counters}}}}
+  /models: {get: {responses: {'200': {}}}, post: {responses: {'201': {}, '401': {}, '403': {}}}}
+  /auth/token: {post: {responses: {'201': {}, '401': {}, '501': {}}}}
+  /v1/embeddings: {post: {responses: {'200': {description: synthetic vectors}, '404': {}, '422': {}}}}
+  /mcp/servers: {get: {responses: {'200': {description: list}}}, post: {responses: {'201': {}, '401': {}, '403': {}}}}
+  /mcp/tools/{id}/invoke: {post: {responses: {'200': {}, '403': {}, '404': {}, '422': {}}}}
+  /costs: {get: {responses: {'200': {description: totals}}}}
+  /budgets:
+    get: {responses: {'200': {description: list}}}
+    post: {responses: {'201': {description: created}}}
+  /keys:
+    post: {responses: {'201': {description: one-time reveal}}}
+    get: {responses: {'200': {description: list without hashes}}}
+  /cache/stats: {get: {responses: {'200': {description: stats}}}}
+  /playground/runs: {post: {responses: {'201': {description: run}}}, get: {responses: {'200': {description: list}}}}
+  /billing/statements: {get: {responses: {'200': {description: sandbox statement}}}}
+components:
+  schemas:
+    Problem: {type: object, required: [type, title, status], properties: {type: {type: string}, title: {type: string}, status: {type: integer}, detail: {type: string}, instance: {type: string}}}

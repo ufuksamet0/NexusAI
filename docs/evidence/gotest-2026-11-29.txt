@@ -1,0 +1,4 @@
+ok  	nexusai/api/internal/auth	0.246s
+ok  	nexusai/api/internal/engine	0.236s
+ok  	nexusai/api/internal/httpapi	0.335s
+ok  	nexusai/api/internal/vendors	0.582s
