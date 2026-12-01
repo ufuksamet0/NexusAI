@@ -107,3 +107,7 @@ Deferred to Phase 3 (documented, not silently omitted): embeddings/images real v
 - Release: git init + commit dd69182 + tag v0.6.0 in 01-NexusAI. Video file NOT produced (script only — honest limit).
 - Final gates: BUILD_OK, 4 test pkgs ok, DEMO_EXIT:0.
 - 01-NexusAI DONE per feasible acceptance. 02-Forge UNBLOCKED on user sign-off.
+
+## AI + Motion pass (2026-12-01)
+- AI provider: CV/AIprovider.md via scripts/ai_env.sh (AI_BASE_URL/AI_API_KEY/AI_MODEL, secret never in code). Live provider: Muse Spark 1.2 Contributor at https://api.meta.ai/v1; stub fallback labeled.
+- MotionUI: 120-200ms ease-out utilities + prefers-reduced-motion support (web _product/product.css or native Motion.swift for 09-Aura).

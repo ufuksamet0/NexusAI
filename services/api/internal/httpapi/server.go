@@ -3,12 +3,13 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -159,6 +160,15 @@ func (s *Server) Routes() http.Handler {
 	r.Use(obs.TraceMiddleware)
 	r.Use(SecurityHeaders)
 	r.Use(s.rateLimitMW)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.Cfg.AllowAnon || r.Method == "OPTIONS" || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || (r.URL.Path == "/keys" && r.Method == "POST") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			s.requireKey(next.ServeHTTP)(w, r)
+		})
+	})
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"status": "ok"}, corrID(r))
 	})
@@ -181,8 +191,8 @@ func (s *Server) Routes() http.Handler {
 	r.Get("/models", s.handleListModels)
 	r.Post("/models", s.requireKey(s.handleCreateModel, "manage"))
 
-	r.Post("/v1/chat/completions", s.handleChat)
-	r.Post("/v1/embeddings", s.handleEmbeddings)
+	r.Post("/v1/chat/completions", s.requireKey(s.handleChat, "gateway"))
+	r.Post("/v1/embeddings", s.requireKey(s.handleEmbeddings, "gateway"))
 	r.Post("/v1/images/generations", func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, corrID(r), 501, "Not Implemented", "images vendor unverified in Phase 3.")
 	})
@@ -204,7 +214,7 @@ func (s *Server) Routes() http.Handler {
 	r.Get("/cache/stats", s.handleCacheStats)
 	r.Delete("/cache/entries", s.requireKey(s.handleCacheClear, "manage"))
 
-	r.Post("/playground/runs", s.handlePlaygroundRun)
+	r.Post("/playground/runs", s.requireKey(s.handlePlaygroundRun, "gateway"))
 	r.Get("/playground/runs", s.handleListRuns)
 
 	r.Get("/billing/statements", s.handleStatements)
@@ -243,6 +253,10 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 	if in.Type == "" {
 		in.Type = "openai-compatible"
 	}
+	if in.Type != "openai-compatible" && in.Type != "ollama" && in.Type != "vllm" && in.Type != "local-demo" && in.Type != "muse-spark" && in.Type != "musespark" {
+		writeProblem(w, cid, 422, "Unsupported Provider", "Use an implemented compatible API or Ollama adapter")
+		return
+	}
 	p := store.Provider{ID: store.NewID("prov"), Name: in.Name, Type: in.Type, Enabled: true, BaseURL: in.BaseURL, CreatedAt: time.Now().UTC()}
 	s.Store.Providers[p.ID] = p
 	s.Store.Health[p.ID] = true
@@ -267,14 +281,6 @@ type chatMsg struct {
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	cid := corrID(r)
-	// Auth: gateway requires key unless AllowAnon.
-	if !s.Cfg.AllowAnon {
-		raw := r.Header.Get("X-API-Key")
-		if _, err := auth.Validate(s.Store, raw); err != nil {
-			writeProblem(w, cid, 401, "Unauthorized", "valid X-API-Key required")
-			return
-		}
-	}
 	var in struct {
 		Model    string    `json:"model"`
 		Messages []chatMsg `json:"messages"`
@@ -326,32 +332,35 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		modelID = winner
 		m = s.Store.Models[modelID]
+		prov = s.Store.Providers[m.ProviderID]
 	}
 	// Tenant-scoped exact cache.
 	var prompt strings.Builder
 	for _, mm := range in.Messages {
 		prompt.WriteString(mm.Content + "\n")
 	}
-	cacheKey := modelID + ":" + prompt.String()
-	if e, ok := s.Store.Cache[cacheKey]; ok {
+	cacheIdentity := r.Header.Get("X-API-Key") + r.Header.Get("Authorization")
+	encodedMessages, _ := json.Marshal(in.Messages)
+	cacheKey := fmt.Sprintf("%x", sha256.Sum256([]byte(cacheIdentity+"\x00"+modelID+"\x00"+prov.BaseURL+"\x00"+string(encodedMessages))))
+	if e, ok := s.Store.Cache[cacheKey]; ok && !in.Stream {
 		if s.Metrics != nil {
 			s.Metrics.CacheHits.Add(1)
 		}
 		writeJSON(w, 200, map[string]any{
-			"id": "chatcmpl-" + cid[:8], "object": "chat.completion",
+			"id": "chatcmpl-" + cid, "object": "chat.completion",
 			"model": modelID, "cached": true,
 			"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": e.Response}}},
 		}, cid)
 		return
 	}
-	if s.Cache != nil {
+	if s.Cache != nil && !in.Stream {
 		if v, ok := s.Cache.Get(r.Context(), cacheKey); ok {
 			if s.Metrics != nil {
 				s.Metrics.CacheHits.Add(1)
 			}
 			s.Store.Cache[cacheKey] = store.CacheEntry{Key: cacheKey, ModelID: modelID, Response: v, CreatedAt: time.Now().UTC()}
 			writeJSON(w, 200, map[string]any{
-				"id": "chatcmpl-" + cid[:8], "object": "chat.completion",
+				"id": "chatcmpl-" + cid, "object": "chat.completion",
 				"model": modelID, "cached": true, "via": "redis",
 				"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": v}}},
 			}, cid)
@@ -368,6 +377,17 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, cid, 429, "Rate Limited", "budget exceeded")
 		return
 	}
+	reconciled := false
+	defer func() {
+		if !reconciled {
+			s.Store.Reconcile("bud-default", estMicros, 0)
+		}
+	}()
+	if in.Stream && (prov.Type == "openai-compatible" || prov.Type == "vllm" || prov.Type == "muse-spark" || prov.Type == "musespark") {
+		reconciled = true
+		s.streamVendor(w, r, cid, prov, m, in.Messages, estMicros, policyID)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var res demo.Result
@@ -375,7 +395,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		var err error
 		res, err = s.Demo.Generate(ctx, modelID, strings.TrimSpace(prompt.String()))
 		if err != nil {
-			s.Store.Reconcile("bud-default", estMicros, 0)
 			if ctx.Err() != nil {
 				writeProblem(w, cid, 503, "Unavailable", "upstream timeout, eligible fallback advised")
 				return
@@ -387,15 +406,27 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		// Real vendor path (Phase 4). Credentials from env only, never logged.
 		out, verr := s.callVendor(ctx, prov, m, in.Messages)
 		if verr != nil {
-			s.Store.Reconcile("bud-default", estMicros, 0)
 			code, msg := vendorErrorMap(verr)
 			// Timeout before first token → eligible fallback (mandatory).
 			if code == 503 {
 				if _, winner, perr := engine.Preview(s.Store, pol); perr == nil && winner != modelID {
-					fb, ferr := s.Demo.Generate(ctx, winner, strings.TrimSpace(prompt.String()))
+					fallbackModel := s.Store.Models[winner]
+					fallbackProvider := s.Store.Providers[fallbackModel.ProviderID]
+					fallbackContext, fallbackCancel := context.WithTimeout(r.Context(), 30*time.Second)
+					defer fallbackCancel()
+					var fb demo.Result
+					var ferr error
+					if fallbackProvider.Type == "local-demo" || fallbackProvider.Type == "" {
+						fb, ferr = s.Demo.Generate(fallbackContext, winner, strings.TrimSpace(prompt.String()))
+					} else {
+						output, err := s.callVendor(fallbackContext, fallbackProvider, fallbackModel, in.Messages)
+						ferr = err
+						fb = demo.Result{Output: output.Output, PromptTokens: output.PromptTokens, CompTokens: output.CompTokens}
+					}
 					if ferr == nil {
 						res = fb
 						modelID = winner
+						m, prov = fallbackModel, fallbackProvider
 					} else {
 						writeProblem(w, cid, 503, "Unavailable", "vendor timeout, fallback failed")
 						return
@@ -412,9 +443,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			res = demo.Result{Output: out.Output, PromptTokens: out.PromptTokens, CompTokens: out.CompTokens, LatencyMs: 0}
 		}
 	}
-	actualMicros := int64(res.PromptTokens+res.CompTokens) * m.PriceOut / 1000
+	actualMicros := (int64(res.PromptTokens)*m.PriceIn + int64(res.CompTokens)*m.PriceOut) / 1000
 	// local-demo is free; keep accounting path exercised with zeros.
 	s.Store.Reconcile("bud-default", estMicros, actualMicros)
+	reconciled = true
 	s.Store.RecordUsage(store.UsageEvent{ID: store.NewID("use"), ModelID: modelID, PromptTok: res.PromptTokens, CompTok: res.CompTokens, CostMicros: actualMicros, CreatedAt: time.Now().UTC()})
 	s.Store.RecordDecision(store.RoutingDecision{ID: store.NewID("dec"), PolicyID: policyID, ModelID: modelID, Reason: "score+tiebreak", CreatedAt: time.Now().UTC()})
 	s.Store.Cache[cacheKey] = store.CacheEntry{Key: cacheKey, ModelID: modelID, Response: res.Output, CreatedAt: time.Now().UTC()}
@@ -443,7 +475,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 				return
 			default:
 			}
-			chunk := map[string]any{"id": "chatcmpl-" + cid[:8], "object": "chat.completion.chunk", "model": modelID,
+			chunk := map[string]any{"id": "chatcmpl-" + cid, "object": "chat.completion.chunk", "model": modelID,
 				"choices": []any{map[string]any{"delta": map[string]string{"content": wd + " "}, "index": i}}}
 			b, _ := json.Marshal(chunk)
 			fmt.Fprintf(w, "data: %s\n\n", b)
@@ -455,9 +487,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"id": "chatcmpl-" + cid[:8], "object": "chat.completion", "model": modelID, "cached": false,
+		"id": "chatcmpl-" + cid, "object": "chat.completion", "model": modelID, "cached": false,
 		"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": res.Output}}},
-		"usage": map[string]int{"prompt_tokens": res.PromptTokens, "completion_tokens": res.CompTokens},
+		"usage":   map[string]int{"prompt_tokens": res.PromptTokens, "completion_tokens": res.CompTokens},
 	}, cid)
 }
 
@@ -629,12 +661,12 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request) {
 	cid := corrID(r)
 	type row struct {
-		ID string `json:"id"`
-		Name string `json:"name"`
-		Prefix string `json:"prefix"`
-		Role string `json:"role"`
-		Scopes []string `json:"scopes"`
-		Revoked bool `json:"revoked"`
+		ID      string   `json:"id"`
+		Name    string   `json:"name"`
+		Prefix  string   `json:"prefix"`
+		Role    string   `json:"role"`
+		Scopes  []string `json:"scopes"`
+		Revoked bool     `json:"revoked"`
 	}
 	out := []row{}
 	for _, k := range s.Store.Keys {
@@ -675,32 +707,6 @@ func (s *Server) handleCacheClear(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-func (s *Server) handlePlaygroundRun(w http.ResponseWriter, r *http.Request) {
-	cid := corrID(r)
-	var in struct {
-		Model  string `json:"model"`
-		Prompt string `json:"prompt"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Prompt == "" {
-		writeProblem(w, cid, 400, "Bad Request", "prompt required")
-		return
-	}
-	if in.Model == "" {
-		in.Model = "demo-echo-1"
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	res, err := s.Demo.Generate(ctx, in.Model, in.Prompt)
-	if err != nil {
-		writeProblem(w, cid, 503, "Unavailable", "adapter error")
-		return
-	}
-	run := store.PlaygroundRun{ID: store.NewID("run"), SessionID: "sess-default", ModelID: in.Model, Prompt: in.Prompt, Output: res.Output, LatencyMs: res.LatencyMs, CreatedAt: time.Now().UTC()}
-	s.Store.Runs = append(s.Store.Runs, run)
-	store.BestEffortSync(s.Store, s.Cfg.DatabaseURL)
-	writeJSON(w, 201, run, cid)
-}
-
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	cid := corrID(r)
 	writeJSON(w, 200, map[string]any{"data": s.Store.Runs}, cid)
@@ -729,6 +735,10 @@ func (s *Server) handleCreateModel(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, cid, 404, "Not Found", "provider not found")
 		return
 	}
+	if in.PriceIn < 0 || in.PriceOut < 0 {
+		writeProblem(w, cid, 422, "Invalid Pricing", "Token prices cannot be negative")
+		return
+	}
 	if in.ID == "" {
 		in.ID = store.NewID("model")
 	}
@@ -753,6 +763,12 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Model == "" {
 		in.Model = "demo-embed-1"
+		if os.Getenv("AI_MODE") == "provider" {
+			in.Model = os.Getenv("EMBEDDING_MODEL")
+			if in.Model == "" {
+				in.Model = "bge-m3"
+			}
+		}
 	}
 	m, ok := s.Store.Models[in.Model]
 	if !ok {
@@ -783,6 +799,32 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		Embedding []float64 `json:"embedding"`
 		Index     int       `json:"index"`
 	}
+	provider := s.Store.Providers[m.ProviderID]
+	if !provider.Enabled {
+		writeProblem(w, cid, 503, "Unavailable", "provider disabled")
+		return
+	}
+	if provider.Type != "local-demo" && provider.Type != "" {
+		base := provider.BaseURL
+		key := vendorKeyFor(provider.ID)
+		if provider.Type == "muse-spark" || provider.Type == "musespark" {
+			base = vendors.MuseSparkBaseURL(provider.BaseURL)
+			if k := vendors.MuseSparkKey(provider.ID, ""); k != "" {
+				key = k
+			}
+		}
+		vectors, err := vendors.Embeddings(r.Context(), base, key, vendors.MuseSparkModel(m.Name), texts, provider.Type == "ollama")
+		if err != nil {
+			writeProblem(w, cid, 503, "Embedding Unavailable", err.Error())
+			return
+		}
+		data := []item{}
+		for i, vector := range vectors {
+			data = append(data, item{"embedding", vector, i})
+		}
+		writeJSON(w, 200, map[string]any{"object": "list", "model": in.Model, "data": data}, cid)
+		return
+	}
 	out := []item{}
 	for i, t := range texts {
 		out = append(out, item{"embedding", demo.Embed(t), i})
@@ -801,14 +843,14 @@ func hasCap(have []string, want string) bool {
 
 func (s *Server) delegatePreview(pol store.RoutingPolicy) (map[string]any, error) {
 	type m struct {
-		ID          string   `json:"id"`
-		ProviderID  string   `json:"provider_id"`
-		Enabled     bool     `json:"enabled"`
-		Healthy     bool     `json:"healthy"`
+		ID           string   `json:"id"`
+		ProviderID   string   `json:"provider_id"`
+		Enabled      bool     `json:"enabled"`
+		Healthy      bool     `json:"healthy"`
 		Capabilities []string `json:"capabilities"`
-		PriceOut    int64    `json:"price_out"`
-		LatencyP50  int      `json:"latency_p50_ms"`
-		Quality     float64  `json:"quality"`
+		PriceOut     int64    `json:"price_out"`
+		LatencyP50   int      `json:"latency_p50_ms"`
+		Quality      float64  `json:"quality"`
 	}
 	models := []m{}
 	for _, mo := range s.Store.Models {
@@ -937,7 +979,6 @@ func (s *Server) handleInvokeTool(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, inv, cid)
 }
 
-
 func jwtSecret() string {
 	return envLookup("JWT_SECRET")
 }
@@ -954,13 +995,28 @@ func vendorKeyFor(providerID string) string {
 	if v := envLookup("NEXUS_KEY_" + strings.ToUpper(s)); v != "" {
 		return v
 	}
-	return envLookup("VENDOR_API_KEY")
+	if key := envLookup("AI_API_KEY"); key != "" && providerID == "configured" {
+		return key
+	}
+	if providerID == "configured" {
+		return envLookup("VENDOR_API_KEY")
+	}
+	return ""
 }
 
 func (s *Server) callVendor(ctx context.Context, prov store.Provider, m store.Model, msgs []chatMsg) (vendors.ChatResponse, error) {
 	cmsgs := make([]vendors.ChatMessage, 0, len(msgs))
 	for _, mm := range msgs {
 		cmsgs = append(cmsgs, vendors.ChatMessage{Role: mm.Role, Content: mm.Content})
+	}
+	if prov.Type == "muse-spark" || prov.Type == "musespark" || vendors.IsMuseSpark("", m.Name) {
+		base := vendors.MuseSparkBaseURL(prov.BaseURL)
+		key := vendors.MuseSparkKey(prov.ID, "")
+		model := vendors.MuseSparkModel(m.Name)
+		if model == "muse-spark" || model == "musespark" {
+			model = "Muse Spark 1.2 Contributor"
+		}
+		return vendors.PostChat(ctx, base, key, model, cmsgs, 25*time.Second)
 	}
 	switch prov.Type {
 	case "ollama":
@@ -1034,16 +1090,16 @@ func envLookup(k string) string {
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	cid := corrID(r)
 	type dump struct {
-		Providers []store.Provider       `json:"providers"`
-		Models    []store.Model          `json:"models"`
-		Policies  []store.RoutingPolicy  `json:"policies"`
-		Budgets   []store.Budget         `json:"budgets"`
-		Usage     []store.UsageEvent     `json:"usage"`
+		Providers []store.Provider        `json:"providers"`
+		Models    []store.Model           `json:"models"`
+		Policies  []store.RoutingPolicy   `json:"policies"`
+		Budgets   []store.Budget          `json:"budgets"`
+		Usage     []store.UsageEvent      `json:"usage"`
 		Decisions []store.RoutingDecision `json:"decisions"`
-		Cache     []store.CacheEntry     `json:"cache"`
-		Runs      []store.PlaygroundRun  `json:"runs"`
-		MCP       []store.MCPServer      `json:"mcp"`
-		Tools     []store.ToolInvocation `json:"tools"`
+		Cache     []store.CacheEntry      `json:"cache"`
+		Runs      []store.PlaygroundRun   `json:"runs"`
+		MCP       []store.MCPServer       `json:"mcp"`
+		Tools     []store.ToolInvocation  `json:"tools"`
 	}
 	d := dump{}
 	for _, v := range s.Store.Providers {
@@ -1075,10 +1131,10 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	cid := corrID(r)
 	var in struct {
-		Providers []store.Provider       `json:"providers"`
-		Models    []store.Model          `json:"models"`
-		Policies  []store.RoutingPolicy  `json:"policies"`
-		Budgets   []store.Budget         `json:"budgets"`
+		Providers []store.Provider      `json:"providers"`
+		Models    []store.Model         `json:"models"`
+		Policies  []store.RoutingPolicy `json:"policies"`
+		Budgets   []store.Budget        `json:"budgets"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 5<<20)).Decode(&in); err != nil {
 		writeProblem(w, cid, 400, "Bad Request", "invalid backup JSON (max 5MB)")
