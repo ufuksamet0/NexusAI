@@ -1,6 +1,7 @@
 package obs
 
 import (
+	"time"
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
@@ -22,6 +23,19 @@ func TraceMiddleware(next http.Handler) http.Handler {
 		tid := newTraceID()
 		w.Header().Set("X-Trace-ID", tid)
 		w.Header().Set("traceparent", "00-"+tid+"-0000000000000001-01")
-		next.ServeHTTP(w, r)
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: 200}
+		next.ServeHTTP(rec, r)
+		MaybeExport(tid, r.URL.Path, time.Since(start).Milliseconds(), rec.status)
 	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
 }

@@ -31,6 +31,7 @@ type Server struct {
 	Store   *store.Memory
 	Demo    demo.Adapter
 	Cache   *cache.Layer
+	Sem     *cache.Semantic
 	Metrics *obs.Metrics
 	Events  *events.Bus
 	Limiter *ratelimit.Limiter
@@ -367,6 +368,23 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Semantic near-dup cache (labeled): cosine over demo vectors (or vendor
+	// vectors when configured). Threshold 0.99 — near-duplicates only.
+	if s.Sem != nil && !in.Stream {
+		if sk, sm, sv, ok := s.Sem.Lookup(demo.Embed(strings.TrimSpace(prompt.String()))); ok && sm == modelID {
+			if s.Metrics != nil {
+				s.Metrics.CacheHits.Add(1)
+			}
+			s.Store.Cache[cacheKey] = store.CacheEntry{Key: cacheKey, ModelID: modelID, Response: sv, CreatedAt: time.Now().UTC()}
+			writeJSON(w, 200, map[string]any{
+				"id": "chatcmpl-" + cid, "object": "chat.completion",
+				"model": modelID, "cached": true, "via": "semantic",
+				"semantic_key": sk,
+				"choices": []any{map[string]any{"message": map[string]string{"role": "assistant", "content": sv}}},
+			}, cid)
+			return
+		}
+	}
 	// Budget reservation (atomic). Estimate: prompt tokens + 50 completion.
 	estTokens := len(strings.Fields(prompt.String())) + 50
 	estMicros := int64(estTokens) * m.PriceOut / 1000
@@ -450,6 +468,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	s.Store.RecordUsage(store.UsageEvent{ID: store.NewID("use"), ModelID: modelID, PromptTok: res.PromptTokens, CompTok: res.CompTokens, CostMicros: actualMicros, CreatedAt: time.Now().UTC()})
 	s.Store.RecordDecision(store.RoutingDecision{ID: store.NewID("dec"), PolicyID: policyID, ModelID: modelID, Reason: "score+tiebreak", CreatedAt: time.Now().UTC()})
 	s.Store.Cache[cacheKey] = store.CacheEntry{Key: cacheKey, ModelID: modelID, Response: res.Output, CreatedAt: time.Now().UTC()}
+	if s.Sem != nil {
+		s.Sem.Store(cacheKey, modelID, res.Output, demo.Embed(strings.TrimSpace(prompt.String())))
+	}
 	if s.Cache != nil {
 		s.Cache.Set(r.Context(), cacheKey, res.Output)
 	}

@@ -111,3 +111,9 @@ Deferred to Phase 3 (documented, not silently omitted): embeddings/images real v
 ## AI + Motion pass (2026-12-01)
 - AI provider: CV/AIprovider.md via scripts/ai_env.sh (AI_BASE_URL/AI_API_KEY/AI_MODEL, secret never in code). Live provider: Muse Spark 1.2 Contributor at https://api.meta.ai/v1; stub fallback labeled.
 - MotionUI: 120-200ms ease-out utilities + prefers-reduced-motion support (web _product/product.css or native Motion.swift for 09-Aura).
+
+## Full-plan pass 1 (2026-12-01) — semantic cache + OTel + bench + live wiring
+- Semantic near-dup cache: `internal/cache/semantic.go` (cosine, threshold 0.99, labeled synthetic) wired into `POST /v1/chat/completions` (`via:semantic`, exact cache preserved, nil-safe). Test `TestSemanticCacheHit` PASS.
+- OTel: `internal/obs/otlp.go` best-effort `OTLP_HTTP_ENDPOINT` export from `TraceMiddleware` (unset=no-op, 500ms timeout, fire-and-forget, never blocks). `traceparent` + `X-Trace-ID` preserved.
+- Bench: `docs/evidence/bench-2026-12-01.json` N=50 p50 0.48ms p95 0.82ms (local-demo, Apple Silicon, ALLOW_ANON temp server :8080).
+- Live Muse Spark: `scripts/demo_live_musespark.sh` creates `muse-spark` provider+model and calls chat. Result: wiring verified end-to-end, upstream returns **401 vendor unauthorized** for the key in `CV/AIprovider.md` (key never logged). Live E2E BLOCKED on credential — stub `demo.sh` path remains green. Full `go test ./...` green.
