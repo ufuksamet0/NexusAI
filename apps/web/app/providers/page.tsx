@@ -1,12 +1,11 @@
-"use client";
-import { useEffect, useState } from "react";
-const base = process.env.NEXT_PUBLIC_API || "http://localhost:8080";
-export default function Providers() {
-  const [data, setData] = useState<any>(null);
-  const [name, setName] = useState("my-provider");
-  useEffect(() => { fetch(`${base}/providers`).then(r => r.json()).then(setData); }, []);
-  return (<main><h1>Providers</h1>
-    <pre>{JSON.stringify(data, null, 2)}</pre>
-    <p>Note: creation requires owner/admin X-API-Key (manage scope). Bootstrap first key via POST /keys.</p>
-  </main>);
+'use client';
+import { FormEvent,useEffect,useState } from 'react';
+import ActionForm from '../_product/ActionForm';
+import { request } from '../_product/client';
+export default function Providers(){
+ const [rows,setRows]=useState<any[]>([]),[name,setName]=useState(''),[base,setBase]=useState(''),[type,setType]=useState('openai-compatible'),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function load(){try{const result=await request('/providers');setRows(result.data||[]);}catch(e){setError(e instanceof Error?e.message:'Could not load providers');}}
+ useEffect(()=>{void load();},[]);
+ async function create(e:FormEvent){e.preventDefault();setBusy(true);setError('');try{await request('/providers',{name,type,base_url:base});setName('');setBase('');await load();}catch(e){setError(e instanceof Error?e.message:'Could not create provider');}finally{setBusy(false);}}
+ return <section><h1>Providers</h1><p>Connect compatible services and local models. Credentials are configured privately on the server.</p>{error&&<p role="alert">{error}</p>}<form className="product-form" onSubmit={create}><h2>Add a provider</h2><label>Name<input value={name} onChange={e=>setName(e.target.value)} required/></label><label>Connection type<select value={type} onChange={e=>setType(e.target.value)}><option value="openai-compatible">Compatible chat API</option><option value="ollama">Local Ollama</option></select></label><label>Service URL<input type="url" value={base} onChange={e=>setBase(e.target.value)} required/></label><button disabled={busy}>{busy?'Saving…':'Add provider'}</button></form><ActionForm title="Register a model" path="/models" fields={[{name:'provider_id',label:'Provider',source:'/providers'},{name:'name',label:'Technical model ID'},{name:'capabilities',label:'Capabilities (JSON array)',type:'json',initial:'["chat"]'},{name:'context_limit',label:'Context token limit',type:'number',initial:8192}]} onSaved={()=>void load()}/><h2>Connections</h2>{rows.length===0?<p>No providers are available yet.</p>:<table><thead><tr><th>Name</th><th>Type</th><th>Service</th><th>Status</th></tr></thead><tbody>{rows.map(row=><tr key={row.id}><td>{row.name}</td><td>{row.type}</td><td>{row.base_url||'—'}</td><td>{row.enabled?'Enabled':'Disabled'}</td></tr>)}</tbody></table>}</section>;
 }

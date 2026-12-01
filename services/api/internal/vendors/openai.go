@@ -21,16 +21,17 @@ type ChatMessage struct {
 }
 
 type ChatRequest struct {
-	Model    string        `json:"model"`
-	Messages []ChatMessage `json:"messages"`
-	Stream   bool          `json:"stream"`
+	Model     string        `json:"model"`
+	Messages  []ChatMessage `json:"messages"`
+	Stream    bool          `json:"stream"`
+	MaxTokens int           `json:"max_tokens"`
 }
 
 type ChatResponse struct {
-	Output        string
-	PromptTokens  int
-	CompTokens    int
-	UpstreamCode  int
+	Output       string
+	PromptTokens int
+	CompTokens   int
+	UpstreamCode int
 }
 
 func PostChat(ctx context.Context, baseURL, apiKey, model string, msgs []ChatMessage, timeout time.Duration) (ChatResponse, error) {
@@ -38,7 +39,7 @@ func PostChat(ctx context.Context, baseURL, apiKey, model string, msgs []ChatMes
 		return ChatResponse{}, fmt.Errorf("missing base_url")
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
-	body, _ := json.Marshal(ChatRequest{Model: model, Messages: msgs})
+	body, _ := json.Marshal(ChatRequest{Model: model, Messages: msgs, MaxTokens: 2048})
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/chat/completions", bytes.NewReader(body))
@@ -78,7 +79,7 @@ func PostChat(ctx context.Context, baseURL, apiKey, model string, msgs []ChatMes
 		_ = bufio.NewReader(nil)
 		return ChatResponse{}, fmt.Errorf("bad upstream body")
 	}
-	if len(out.Choices) == 0 {
+	if len(out.Choices) == 0 || strings.TrimSpace(out.Choices[0].Message.Content) == "" {
 		return ChatResponse{}, fmt.Errorf("empty upstream choices")
 	}
 	return ChatResponse{Output: out.Choices[0].Message.Content, PromptTokens: out.Usage.PromptTokens, CompTokens: out.Usage.CompletionTokens, UpstreamCode: 200}, nil

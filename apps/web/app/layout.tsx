@@ -1,4 +1,6 @@
 "use client";
+import AccessBar from "./_product/AccessBar";
+import "./_product/product.css";
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
@@ -9,7 +11,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <a href="/">Overview</a><a href="/providers">Providers</a>
           <a href="/playground">Playground</a><a href="/usage">Usage</a>
         </nav>
-        <div id="main" style={{ padding: 24, maxWidth: 960 }}>{children}</div>
+        <div id="main" style={{ padding: 24, maxWidth: 960 }}><AccessBar />{children}</div>
       </body>
     </html>
   );

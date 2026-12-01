@@ -1,17 +1,8 @@
-export default async function Page() {
-  const base = process.env.NEXT_PUBLIC_API || 'http://localhost:8080';
-  let models: any = null;
-  try {
-    const r = await fetch(`${base}/models`, { cache: 'no-store' });
-    models = await r.json();
-  } catch { models = { error: 'api offline — start services/api on :8080' }; }
-  return (
-    <main style={{ fontFamily: 'Inter,system-ui', padding: 24, maxWidth: 900 }}>
-      <h1>Nexus AI — Overview</h1>
-      <p>Universal gateway (working slice, local-demo + optional vendors).</p>
-      <h2>Models</h2>
-      <pre>{JSON.stringify(models, null, 2)}</pre>
-      <p>Playground and Providers call the same REST API as scripts/demo.sh.</p>
-    </main>
-  );
+'use client';
+import { useEffect,useState } from 'react';
+import { request,accessKey } from './_product/client';
+export default function Page(){
+ const [models,setModels]=useState<any[]>([]),[error,setError]=useState(''),[loading,setLoading]=useState(true);
+ useEffect(()=>{if(!accessKey()){setLoading(false);return;}request('/models').then(r=>setModels(r.data||[])).catch(e=>setError(e.message)).finally(()=>setLoading(false));},[]);
+ return <section><h1>Nexus AI</h1><p>Manage AI providers, route requests and inspect usage from one workspace.</p><p><a href="/providers">Manage providers</a> · <a href="/playground">Open playground</a> · <a href="/usage">View usage</a></p>{error&&<p role="alert">{error}</p>}<h2>Available models</h2>{loading?<p role="status">Loading models…</p>:models.length===0?<p>Connect to the workspace above, then configure a provider to get started.</p>:<table><thead><tr><th>Name</th><th>Provider</th><th>Capabilities</th></tr></thead><tbody>{models.map(m=><tr key={m.id}><td>{m.name}</td><td>{m.provider_id}</td><td>{m.capabilities?.join(', ')}</td></tr>)}</tbody></table>}</section>;
 }

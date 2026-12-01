@@ -1,77 +1,46 @@
-# Nexus AI — Universal AI gateway and model routing (Phase 3 working slice)
+# NexusAI — AI gateway
 
-Deterministic local-demo gateway: provider registry → routing preview (Go internal or Python split via ROUTER_URL) → `POST /v1/chat/completions` (JSON + SSE) + `POST /v1/embeddings` (synthetic vectors) → usage ledger → cache. No paid creds required.
+Sağlayıcı/model kaydı, gerçek chat ve SSE, yerel embedding, yönlendirme, cache ve kullanım defteri.
 
-## Quick start (<3 min demo)
+Ürünleştirme uygulanıyor. Derleme, birim testi ve canlı kanıtlar ayrı izlenir; bu sürüm tüm kabul testleri tamamlanmış bir final release olarak etiketlenmedi.
 
-```bash
-cd services/api
-go build ./... && go test ./...
-ADDR=:8080 ALLOW_ANON=true go run .
-# new terminal:
-./../../scripts/demo.sh
+## Bağımsız kurulum
+
+macOS, Linux veya Windows üzerinde Python 3.12+ ve Linux container çalıştırabilen Docker Desktop/Engine + Compose gerekir. Bu klasör diğer dokuz proje olmadan kullanılabilir.
+
+```sh
+python3 scripts/product.py up --build -d
 ```
 
-Demo script exercises: health → models → routing preview → chat → cached chat → embeddings → owner bootstrap → MCP create/invoke → usage/costs → playground → cache stats. All with `local-demo` adapter only.
+Windows PowerShell'de aynı komutu `python` ile çalıştırın. Arayüz: http://localhost:3001. İlk açılışta **Create owner access**, ardından anahtarı **Copy access key for recovery** ile güvenli biçimde saklayın. Anahtar tarayıcı sekmesi oturumunda tutulur.
 
-## Roles (enforced server-side)
+Sağlayıcı için `AI_PROVIDER_FILE` ortam değişkenini özel dosyanıza ayarlayın. CV paketi içinde üst klasördeki AIprovider.md otomatik okunur. Dosya biçimi `baseurl=...`, `api=...`, `model id=...`; alternatif olarak AI_BASE_URL, AI_API_KEY, AI_MODEL ortam değişkenlerini kullanın. Kimlik bilgilerini repoya eklemeyin. Web'de sağlayıcı yapılandırması yetkili ve gerekli bağlamın dışarı gönderilmesini belirler. Normal testler sağlayıcıya çağrı yapmaz.
 
-owner/admin: `gateway,manage`; member: `gateway`; viewer: read-only. First POST /keys bootstraps owner.
+Demo için açıkça `AI_MODE=demo` kullanın. OmniStudio medya demosu ayrıca `MEDIA_BACKEND=demo` ister. Ürün profili model hatasında sentetik başarıya dönmez. `.env.example` port ve yerel model ayarlarını açıklar. Python sağlayıcı istemcilerinde `AI_DAILY_REQUEST_LIMIT` varsayılanı 1000 dış istek/UTC gündür; 0 dış çağrıyı kapatır.
 
-## Persistence profiles
+## İşletim ve yedek
 
-- Minimal: in-memory (default).
-- Durable: DATABASE_URL set → PG write-through + load-on-start (verified, 12 tables).
-- Advanced: infra/docker-compose.yml + optional ROUTER_URL (services/router FastAPI, fallback to internal).
-
-## Advanced profile (optional)
-
-```bash
-docker compose -f infra/docker-compose.yml up -d postgres redis
-psql "postgres://nexus:nexus_dev_only@127.0.0.1:55433/nexusai?sslmode=disable" -f migrations/001_init.sql
-DATABASE_URL="postgres://nexus:nexus_dev_only@127.0.0.1:55433/nexusai?sslmode=disable" ADDR=:8080 go run ./services/api
+```sh
+python3 scripts/product.py ps
+python3 scripts/product.py logs --tail 100
+python3 scripts/product.py backup ../01-NexusAI-backup.tar.gz
+python3 scripts/product.py restore ../01-NexusAI-backup.tar.gz --target ../01-NexusAI-restored
+python3 scripts/product.py stop
+python3 scripts/product.py start
 ```
 
-Note Phase 3: API serves from in-memory store (minimal local path) with PG write-through when DATABASE_URL set (providers/models verified end-to-end). Full PG mapping for usage/keys/cache is queued (see STATUS). No fake persistence claimed.
+Yedek komutu tutarlılık için bu ürünün servislerini durdurur, /data ve /work volume içeriğini alır ve önceden çalışan servisleri yeniden başlatır. Model cache'i hariçtir. Kurulum şifreleme/imza anahtarları yedeğe dahildir; arşivi özel saklayın. Restore yalnız boş ayrı dizine çıkarır ve SHA-256 kontrol eder; çalışan volume'u otomatik değiştirmez. `down -v` veriyi siler; rutin durdurmada kullanmayın.
 
-## Repo layout
+## Mimari
 
-`services/api` Go gateway (chi + pgx). `services/router` Python FastAPI split (optional). `apps/web` Next.js (Overview/Providers/Playground/Usage, built). `packages/contracts` OpenAPI 3.1. `migrations/` Postgres DDL. `infra/` compose. `docs/` PRD/SRS/ARCHITECTURE/DATA_MODEL/API/DESIGN_SYSTEM/THREAT_MODEL/TEST_PLAN/RUNBOOK/BENCHMARKS/ROADMAP/STATUS + adr/.
+Go API, Next.js web, atomik sürümlü state snapshot. PostgreSQL/Redis isteğe bağlı eski profillerdir. Her kurulum tek API replika kullanır. Veritabanı, anahtarlar, model ayarları ve volume'lar diğer projelerden bağımsızdır. API ve web host portları varsayılan olarak loopback'e bağlanır.
 
-## Capability matrix (honest)
+## Portföy senaryosu
 
-| Capability | Status |
-|---|---|
-| chat via local-demo (echo/reverse), SSE | verified (go test) |
-| provider registry, routing preview, budgets, keys, cache, playground, billing sandbox | verified (go test) |
-| embeddings / images vendors | unverified, 501 |
-| MCP hub | deferred Phase 3, 501 |
-| Postgres direct wiring, Redis, NATS, OTel, OIDC, vLLM/Ollama | unverified / Phase 3 |
+Playground üzerinden gerçek yanıt alın; farklı anahtarlarla cache ayrımını ve yeniden başlatmada kullanımı kontrol edin.
 
-See `docs/API.md`, `docs/ARCHITECTURE.md` for contracts and tradeoffs.
+## Doğrulama ve açık sınırlar
 
-## Screenshots (real, 1280x720, local-demo + live API :8080)
+Upstream SSE ve fallback için son entegrasyon testleri; MCP uzak araç adaptörlerinin ürün kapsamı doğrulaması. macOS üzerinde yerel kontroller yürütülüyor. Linux/macOS/Windows için eklenen CI iş akışları henüz uzakta çalıştırılmadı; tüm host platformları doğrulanmış sayılmaz. Güncel kanıtlar `docs/evidence/` altında, açık madde envanteri `docs/PRODUCTIZATION_AUDIT.md` dosyasındadır.
 
-- Overview / models: `docs/screenshots/01-overview.png`
-- Playground: `docs/screenshots/02-playground.png`
-- Providers: `docs/screenshots/03-providers.png`
-- Usage: `docs/screenshots/04-usage.png`
-
-## Architecture
-
-```mermaid
-flowchart LR
-  UI[Next.js :3000] --> GW[Go gateway :8080]
-  CLI[demo.sh] --> GW
-  GW --> POL[internal/engine or Python router via ROUTER_URL]
-  GW --> DEMO[local-demo adapters]
-  GW --> VEN[openai-compatible / ollama vendors]
-  GW --> MEM[(memory live)]
-  MEM -.-> PG[(Postgres write-through)]
-  GW -.-> REDIS[(Redis exact-cache mirror)]
-  GW -.-> NATS[(NATS / JetStream events)]
-```
-
-## Resume bullet (verified only)
-
-Built Nexus AI gateway slice (Go + Next.js): deterministic local-demo chat/SSE + embeddings, capability routing with fallback, atomic budget ledger, hashed keys + JWT roles, PG/Redis/NATS integrations, MCP allowlist; verified by go tests, E2E demo, p50 0.47ms/p95 0.69ms bench, real UI screenshots.
+Eski faz belgeleri [LEGACY_README](docs/LEGACY_README.md) altında tarihsel kayıt olarak korunur; eski demo/üçüncü taraf entegrasyon iddiaları yeni profilin kanıtı değildir.

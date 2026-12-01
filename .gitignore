@@ -5,3 +5,9 @@ dist/
 *.log
 .DS_Store
 go/testcache/
+
+.env
+.env.*
+!.env.example
+.data/
+.build/

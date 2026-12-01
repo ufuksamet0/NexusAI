@@ -25,7 +25,7 @@ func FromEnv() Config {
 		RedisURL:        os.Getenv("REDIS_URL"),
 		RouterURL:       os.Getenv("ROUTER_URL"),
 		NATSURL:         os.Getenv("NATS_URL"),
-		AllowAnon:       envOr("ALLOW_ANON", "true") == "true",
+		AllowAnon:       envOr("ALLOW_ANON", "false") == "true",
 		AdminToken:      os.Getenv("ADMIN_TOKEN"),
 		DemoLatencyMs:   envInt("DEMO_LATENCY_MS", 5),
 		RateLimitRPM:    envInt("RATE_LIMIT_RPM", 200),
