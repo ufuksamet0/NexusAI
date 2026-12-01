@@ -11,3 +11,7 @@ go/testcache/
 !.env.example
 .data/
 .build/
+
+# python bytecode
+__pycache__/
+*.pyc
