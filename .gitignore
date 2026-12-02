@@ -15,3 +15,6 @@ go/testcache/
 # python bytecode
 __pycache__/
 *.pyc
+
+# typescript build cache
+*.tsbuildinfo
